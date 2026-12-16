@@ -1,5 +1,16 @@
 {
+  "name": "websocket-jabasom",
+  "version": "2.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node --env-file=.env index.js",
+    "test": "node --test test/*.test.js",
+    "simular": "node --env-file=.env scripts/simular-carreata.js"
+  },
   "dependencies": {
-    "ws": "^8.18.0"
+    "ws": "^8.23.3"
   }
 }

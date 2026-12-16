@@ -1,64 +1,27 @@
-const WebSocket = require('ws');
-const wss = new WebSocket.Server({ port: process.env.PORT || 8080 });
+const { createServer } = require('./server');
 
-let clients = new Set();
+const port = Number(process.env.PORT) || 8080;
+const host = process.env.HOST || '127.0.0.1'; // só o nginx local acessa
 
-wss.on('connection', (ws) => {
-  clients.add(ws);
-  console.log(`Client connected. Total clients: ${clients.size}`);
+const token = process.env.SENDER_TOKEN;
+if (!token) {
+  console.error('SENDER_TOKEN não configurado. Copie .env.example para .env.');
+  process.exit(1);
+}
 
-  // Envia o número total de conexões para todos os clientes
-  broadcastConnectionCount();
+const { server, wss, stop } = createServer({ token });
 
-  // Lida com mensagens recebidas de clientes
-  ws.on('message', (message) => {
-    try {
-      const data = JSON.parse(message);
-
-      // Verifica se a mensagem contém latitude e longitude
-      if (data.latitude && data.longitude) {
-        console.log(`Received location: ${data.latitude}, ${data.longitude}`);
-
-        // Reenvia a localização para todos os clientes
-        broadcastLocation(data.latitude, data.longitude);
-      }
-    } catch (err) {
-      console.error('Invalid message received:', message);
-    }
-  });
-
-  ws.on('close', () => {
-    clients.delete(ws);
-    console.log(`Client disconnected. Total clients: ${clients.size}`);
-    broadcastConnectionCount();
-  });
+server.on('error', (err) => {
+  console.error('Falha no servidor:', err.message);
+  process.exit(1);
 });
+server.listen(port, host, () => console.log(`WebSocket em ${host}:${port}`));
 
-// Função para enviar a contagem de conexões para todos os clientes
-function broadcastConnectionCount() {
-  broadcast({
-    type: 'connection_count',
-    count: clients.size,
-  });
+let lastLogged = 0;
+setInterval(() => {
+  if (wss.clients.size !== lastLogged) console.log(`Conexões: ${(lastLogged = wss.clients.size)}`);
+}, 60_000).unref();
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, () => stop().then(() => process.exit(0)));
 }
-
-// Função para enviar a localização para todos os clientes
-function broadcastLocation(latitude, longitude) {
-  broadcast({
-    type: 'location',
-    latitude: latitude,
-    longitude: longitude,
-  });
-}
-
-// Função genérica para enviar mensagens para todos os clientes
-function broadcast(message) {
-  const messageString = JSON.stringify(message);
-  clients.forEach((client) => {
-    if (client.readyState === WebSocket.OPEN) {
-      client.send(messageString);
-    }
-  });
-}
-
-console.log('WebSocket server is running...');
