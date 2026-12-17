@@ -4,6 +4,7 @@ const net = require('node:net');
 const { once } = require('node:events');
 const WebSocket = require('ws');
 const { createServer } = require('../server');
+const { Trail } = require('../trail');
 
 const TOKEN = 'token-de-teste';
 const POSITION = { latitude: -20.5372, longitude: -47.4018 };
@@ -154,4 +155,74 @@ test('conexão que não responde ao ping é encerrada', async () => {
 
 test('não inicia sem senha', () => {
   assert.throws(() => createServer({}), /SENDER_TOKEN/);
+});
+
+// ~33 m ao norte a cada passo
+const step = (n) => ({ latitude: -20.5372 + n * 0.0003, longitude: -47.4018 });
+const decode = (points) => {
+  const out = [];
+  for (let i = 0, lat = 0, lng = 0; i < points.length; i += 2) {
+    lat += points[i];
+    lng += points[i + 1];
+    out.push([lat / 1e5, lng / 1e5]);
+  }
+  return out;
+};
+const trails = (ws) => ws.received.filter((m) => m.type === 'trail');
+
+test('quem entra recebe o rastro completo', async () => {
+  const sender = await connectSender();
+  for (let n = 0; n < 5; n++) sender.send(JSON.stringify(step(n)));
+  await waitFor(() => sender.received.filter((m) => m.type === 'location').length === 5);
+  const viewer = await connect();
+  const { points } = await waitFor(() => trails(viewer)[0]);
+  assert.deepEqual(decode(points)[0], [-20.5372, -47.4018]);
+  assert.deepEqual(decode(points)[4], [-20.536, -47.4018]);
+});
+
+test('parado não aumenta o rastro', async () => {
+  const sender = await connectSender();
+  for (let n = 0; n < 5; n++) sender.send(JSON.stringify(POSITION));
+  await waitFor(() => sender.received.filter((m) => m.type === 'location').length === 5);
+  assert.deepEqual(
+    sender.received.filter((m) => m.type === 'location').map((m) => m.trail),
+    [true, false, false, false, false]
+  );
+});
+
+test('app apaga o rastro para todos', async () => {
+  const viewer = await connect();
+  const sender = await connectSender();
+  sender.send(JSON.stringify(POSITION));
+  await waitFor(() => ofType(viewer, 'location'));
+  sender.send(JSON.stringify({ type: 'clear_trail' }));
+  await waitFor(() => ofType(sender, 'trail_cleared'));
+  await waitFor(() => trails(viewer).length === 2);
+  assert.deepEqual(trails(viewer)[1].points, []);
+});
+
+test('visitante não consegue apagar o rastro', async () => {
+  const sender = await connectSender();
+  sender.send(JSON.stringify(POSITION));
+  await waitFor(() => ofType(sender, 'location'));
+  const intruder = await connect();
+  intruder.send(JSON.stringify({ type: 'clear_trail' }));
+  const [code] = await once(intruder, 'close');
+  assert.equal(code, 1008);
+  const viewer = await connect();
+  assert.equal((await waitFor(() => trails(viewer)[0])).points.length, 2);
+});
+
+test('rastro volta do store, vence e aguenta o store fora do ar', async () => {
+  const saved = new Trail({ store: { load: async () => [[-20.5, -47.4]] }, ttlMs: 20 });
+  await saved.load();
+  assert.equal(saved.points.length, 1);
+  await sleep(30);
+  saved.store = null;
+  assert.equal(saved.message(), '{"type":"trail","points":[]}');
+
+  const broken = new Trail({ store: { add: () => Promise.reject(new Error('fora do ar')) } });
+  assert.equal(broken.add(-20.5, -47.4), true);
+  await sleep(5);
+  assert.equal(broken.points.length, 1);
 });

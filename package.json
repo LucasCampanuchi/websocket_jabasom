@@ -11,6 +11,7 @@
     "simular": "node --env-file=.env scripts/simular-carreata.js"
   },
   "dependencies": {
+    "redis": "^6.4.0",
     "ws": "^8.23.3"
   }
 }

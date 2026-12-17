@@ -1,6 +1,7 @@
 const http = require('http');
 const crypto = require('crypto');
 const { WebSocket, WebSocketServer } = require('ws');
+const { Trail } = require('./trail');
 
 const DEFAULTS = {
   heartbeatMs: 30_000, // a Cloudflare derruba conexões paradas por ~100s
@@ -35,12 +36,16 @@ function parse(raw) {
  * Protocolo:
  *   app  -> { type: 'auth', token }          deve ser a primeira mensagem
  *   app  -> { latitude, longitude }          só depois de autenticado
- *   todos <- { type: 'location', latitude, longitude, ageMs }
+ *   app  -> { type: 'clear_trail' }          só depois de autenticado
+ *   todos <- { type: 'trail', points }       ao entrar e quando o rastro é apagado
+ *   todos <- { type: 'location', latitude, longitude, ageMs, trail }
+ *            trail: true quando a posição passou a fazer parte do rastro
  *   todos <- { type: 'ping' }                para o navegador notar conexão morta
  *   app  <- { type: 'auth_ok' }
+ *   app  <- { type: 'trail_cleared' }
  *   app  <- { type: 'connection_count', count }
  */
-function createServer({ token, ...options }) {
+function createServer({ token, trail = new Trail(), ...options }) {
   if (!token) throw new Error('SENDER_TOKEN não configurado');
   const config = { ...DEFAULTS, ...options };
   const tokenHash = sha256(token);
@@ -70,16 +75,17 @@ function createServer({ token, ...options }) {
     ws.send(text);
   };
 
-  const broadcast = (message) => {
-    const text = JSON.stringify(message);
+  const broadcastText = (text) => {
     for (const client of wss.clients) send(client, text);
   };
+  const broadcast = (message) => broadcastText(JSON.stringify(message));
 
-  const locationMessage = () => ({
+  const locationMessage = (inTrail = false) => ({
     type: 'location',
     latitude: lastLocation.latitude,
     longitude: lastLocation.longitude,
     ageMs: Date.now() - lastLocation.at,
+    trail: inTrail,
   });
 
   const countMessage = () =>
@@ -112,11 +118,18 @@ function createServer({ token, ...options }) {
       if (ws.readyState !== WebSocket.OPEN) return;
       const data = parse(raw);
       if (!senders.has(ws)) return authenticate(ws, data);
+      if (data?.type === 'clear_trail') {
+        trail.clear();
+        console.log('Rastro apagado pelo app');
+        broadcastText(trail.message());
+        return send(ws, JSON.stringify({ type: 'trail_cleared' }));
+      }
       if (!data || !isValidLocation(data)) return;
       lastLocation = { latitude: data.latitude, longitude: data.longitude, at: Date.now() };
-      broadcast(locationMessage());
+      broadcast(locationMessage(trail.add(data.latitude, data.longitude)));
     });
 
+    send(ws, trail.message());
     if (lastLocation && Date.now() - lastLocation.at < config.locationTtlMs) {
       send(ws, JSON.stringify(locationMessage()));
     }
