@@ -2,6 +2,7 @@ const http = require('http');
 const crypto = require('crypto');
 const { WebSocket, WebSocketServer } = require('ws');
 const { Trail } = require('./trail');
+const { Audience } = require('./stats');
 
 const DEFAULTS = {
   heartbeatMs: 30_000, // a Cloudflare derruba conexões paradas por ~100s
@@ -9,7 +10,16 @@ const DEFAULTS = {
   locationTtlMs: 10 * 60_000, // depois disso a última posição não vale mais
   maxClients: 10_000,
   maxBufferedBytes: 64 * 1024, // cliente lento: pula a mensagem em vez de acumular memória
+  sampleIntervalMs: 30_000, // ponto do gráfico de público
 };
+
+// Código aleatório que o site guarda no navegador. O app não manda, e não conta.
+const VISITOR_ID = /^[A-Za-z0-9_-]{8,40}$/;
+
+function visitorId(url = '') {
+  const id = new URL(url, 'http://x').searchParams.get('v');
+  return id && VISITOR_ID.test(id) ? id : null;
+}
 
 const sha256 = (value) => crypto.createHash('sha256').update(value).digest();
 
@@ -36,6 +46,8 @@ function parse(raw) {
  * Protocolo:
  *   app  -> { type: 'auth', token }          deve ser a primeira mensagem
  *   app  -> { latitude, longitude }          só depois de autenticado
+ *   site -> conecta com ?v=<código do navegador> para entrar no relatório
+ *   app  -> { type: 'report' }               só depois de autenticado
  *   app  -> { type: 'clear_trail' }          só depois de autenticado; apaga o
  *                                            rastro e a última posição (limpa o mapa)
  *   todos <- { type: 'trail', points }       ao entrar e quando o rastro é apagado
@@ -45,9 +57,10 @@ function parse(raw) {
  *   todos <- { type: 'ping' }                para o navegador notar conexão morta
  *   app  <- { type: 'auth_ok' }
  *   app  <- { type: 'trail_cleared' }
+ *   app  <- { type: 'report', ... }          ver Audience.report()
  *   app  <- { type: 'connection_count', count }
  */
-function createServer({ token, trail = new Trail(), ...options }) {
+function createServer({ token, trail = new Trail(), audience = new Audience(), ...options }) {
   if (!token) throw new Error('SENDER_TOKEN não configurado');
   const config = { ...DEFAULTS, ...options };
   const tokenHash = sha256(token);
@@ -108,12 +121,15 @@ function createServer({ token, trail = new Trail(), ...options }) {
     send(ws, countMessage());
   }
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
     ws.isAlive = true;
+    ws.visitorId = visitorId(req.url);
+    if (ws.visitorId) audience.join(ws.visitorId);
     ws.on('pong', () => (ws.isAlive = true));
     // Sem este listener, um pacote inválido derruba o processo inteiro.
     ws.on('error', (err) => console.warn('Erro de conexão:', err.code || err.message));
     ws.on('close', () => {
+      if (ws.visitorId) audience.leave(ws.visitorId);
       if (senders.delete(ws)) console.log('App desconectado');
     });
     ws.on('message', (raw) => {
@@ -123,12 +139,18 @@ function createServer({ token, trail = new Trail(), ...options }) {
       if (data?.type === 'clear_trail') {
         trail.clear();
         lastLocation = null;
+        audience.mapCleared();
         console.log('Mapa limpo pelo app');
         broadcastText(trail.message());
         broadcast({ type: 'location_cleared' });
         return send(ws, JSON.stringify({ type: 'trail_cleared' }));
       }
+      if (data?.type === 'report') {
+        // Pode passar do limite de fila dos visitantes; vai direto.
+        return ws.send(JSON.stringify(audience.report()));
+      }
       if (!data || !isValidLocation(data)) return;
+      audience.locationReceived();
       lastLocation = { latitude: data.latitude, longitude: data.longitude, at: Date.now() };
       broadcast(locationMessage(trail.add(data.latitude, data.longitude)));
     });
@@ -157,7 +179,10 @@ function createServer({ token, trail = new Trail(), ...options }) {
     for (const ws of senders) send(ws, countMessage());
   }, config.countIntervalMs);
 
+  const sampleTimer = setInterval(() => audience.sample(), config.sampleIntervalMs);
+
   function stop() {
+    clearInterval(sampleTimer);
     clearInterval(heartbeat);
     clearInterval(countTimer);
     for (const ws of wss.clients) ws.close(1001, 'reiniciando');

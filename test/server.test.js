@@ -231,3 +231,40 @@ test('rastro volta do store, vence e aguenta o store fora do ar', async () => {
   await sleep(5);
   assert.equal(broken.points.length, 1);
 });
+
+async function connectAs(id) {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/?v=${id}`);
+  ws.received = [];
+  ws.on('message', (raw) => ws.received.push(JSON.parse(raw)));
+  await once(ws, 'open');
+  return ws;
+}
+
+test('relatório conta pessoas, abas do mesmo navegador uma vez só, e não o app', async () => {
+  const a1 = await connectAs('navegadorA1');
+  const a2 = await connectAs('navegadorA1');
+  await connectAs('navegadorB2');
+  await connect(); // página antiga, sem código: não entra
+  const sender = await connectSender();
+  sender.send(JSON.stringify(POSITION));
+  await sleep(30);
+  a1.close();
+  a2.close();
+  await sleep(30);
+  sender.send(JSON.stringify({ type: 'report' }));
+  const report = await waitFor(() => ofType(sender, 'report'));
+  assert.equal(report.people, 2);
+  assert.equal(report.onlineNow, 1);
+  assert.equal(report.peak.count, 2);
+  assert.equal(report.visitors.length, 2);
+  assert.ok(report.carreata.start > 0);
+  assert.equal(report.carreata.people, 2);
+});
+
+test('visitante não consegue pedir o relatório', async () => {
+  const intruder = await connectAs('curioso123');
+  intruder.send(JSON.stringify({ type: 'report' }));
+  const [code] = await once(intruder, 'close');
+  assert.equal(code, 1008);
+  assert.equal(ofType(intruder, 'report'), undefined);
+});

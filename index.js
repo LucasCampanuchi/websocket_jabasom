@@ -1,6 +1,7 @@
 const { createClient } = require('redis');
 const { createServer } = require('./server');
 const { Trail, redisStore } = require('./trail');
+const { Audience, redisAudienceStore } = require('./stats');
 
 const port = Number(process.env.PORT) || 8080;
 const host = process.env.HOST || '127.0.0.1'; // só o nginx local acessa
@@ -11,9 +12,9 @@ if (!token) {
   process.exit(1);
 }
 
-// Sem REDIS_URL, ou com o Redis fora do ar, o rastro fica só na memória.
-async function openTrail() {
-  if (!process.env.REDIS_URL) return new Trail();
+// Sem REDIS_URL, ou com o Redis fora do ar, rastro e relatório ficam só na memória.
+async function openStorage() {
+  if (!process.env.REDIS_URL) return { trail: new Trail(), audience: new Audience() };
   const client = createClient({
     url: process.env.REDIS_URL,
     disableOfflineQueue: true, // não acumula comandos enquanto estiver fora
@@ -28,6 +29,7 @@ async function openTrail() {
   client.on('ready', () => (lastError = ''));
 
   const trail = new Trail({ store: redisStore(client) });
+  const audience = new Audience({ store: redisAudienceStore(client) });
   const timeout = new Promise((_, reject) =>
     setTimeout(() => reject(new Error('sem resposta')), 4000).unref()
   );
@@ -35,14 +37,16 @@ async function openTrail() {
     await Promise.race([client.connect(), timeout]);
     await trail.load();
     console.log(`Rastro recuperado: ${trail.points.length} pontos`);
+    await audience.load();
+    console.log(`Público de hoje recuperado: ${audience.visitors.size} pessoas`);
   } catch (err) {
-    console.warn('Começando sem o rastro salvo:', err.message);
+    console.warn('Começando sem o rastro ou o público salvo:', err.message);
   }
-  return trail;
+  return { trail, audience };
 }
 
 async function main() {
-  const { server, wss, stop } = createServer({ token, trail: await openTrail() });
+  const { server, wss, stop } = createServer({ token, ...(await openStorage()) });
 
   server.on('error', (err) => {
     console.error('Falha no servidor:', err.message);
