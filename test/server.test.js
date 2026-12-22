@@ -190,7 +190,7 @@ test('parado não aumenta o rastro', async () => {
   );
 });
 
-test('app apaga o rastro para todos', async () => {
+test('app limpa o mapa: rastro e pino somem para todos', async () => {
   const viewer = await connect();
   const sender = await connectSender();
   sender.send(JSON.stringify(POSITION));
@@ -199,6 +199,11 @@ test('app apaga o rastro para todos', async () => {
   await waitFor(() => ofType(sender, 'trail_cleared'));
   await waitFor(() => trails(viewer).length === 2);
   assert.deepEqual(trails(viewer)[1].points, []);
+  await waitFor(() => ofType(viewer, 'location_cleared'));
+  const late = await connect();
+  await waitFor(() => trails(late)[0]);
+  await sleep(50);
+  assert.equal(ofType(late, 'location'), undefined);
 });
 
 test('visitante não consegue apagar o rastro', async () => {

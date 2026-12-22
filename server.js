@@ -36,10 +36,12 @@ function parse(raw) {
  * Protocolo:
  *   app  -> { type: 'auth', token }          deve ser a primeira mensagem
  *   app  -> { latitude, longitude }          só depois de autenticado
- *   app  -> { type: 'clear_trail' }          só depois de autenticado
+ *   app  -> { type: 'clear_trail' }          só depois de autenticado; apaga o
+ *                                            rastro e a última posição (limpa o mapa)
  *   todos <- { type: 'trail', points }       ao entrar e quando o rastro é apagado
  *   todos <- { type: 'location', latitude, longitude, ageMs, trail }
  *            trail: true quando a posição passou a fazer parte do rastro
+ *   todos <- { type: 'location_cleared' }    o pino sai do mapa
  *   todos <- { type: 'ping' }                para o navegador notar conexão morta
  *   app  <- { type: 'auth_ok' }
  *   app  <- { type: 'trail_cleared' }
@@ -120,8 +122,10 @@ function createServer({ token, trail = new Trail(), ...options }) {
       if (!senders.has(ws)) return authenticate(ws, data);
       if (data?.type === 'clear_trail') {
         trail.clear();
-        console.log('Rastro apagado pelo app');
+        lastLocation = null;
+        console.log('Mapa limpo pelo app');
         broadcastText(trail.message());
+        broadcast({ type: 'location_cleared' });
         return send(ws, JSON.stringify({ type: 'trail_cleared' }));
       }
       if (!data || !isValidLocation(data)) return;
