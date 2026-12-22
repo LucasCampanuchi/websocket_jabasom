@@ -28,8 +28,9 @@ class Audience {
     this.#reset(dayStart(now()));
   }
 
-  #reset(day) {
+  #reset(day, since = day) {
     this.day = day;
+    this.since = since; // começo da contagem: meia-noite ou a última limpeza do mapa
     this.visitors = new Map(); // id -> { first, last, totalMs, visits, open, openedAt }
     this.minutes = new Map(); // início do minuto -> maior número ao mesmo tempo
     this.carreata = { start: 0, end: 0 };
@@ -38,7 +39,8 @@ class Audience {
 
   async load() {
     if (!this.store) return;
-    const { visitors, minutes, carreata } = await this.store.load(this.day);
+    const { visitors, minutes, carreata, since } = await this.store.load(this.day);
+    if (since) this.since = since;
     for (const [id, v] of visitors) {
       this.visitors.set(id, { ...v, open: 0, openedAt: 0 });
     }
@@ -50,8 +52,13 @@ class Audience {
     const day = dayStart(this.now());
     if (day === this.day) return;
     // Quem estava com o mapa aberto na virada continua contando no dia novo.
+    this.#restart(day, day);
+  }
+
+  /** Recomeça a contagem; quem está com o mapa aberto continua, a partir de agora. */
+  #restart(day, since) {
     const open = [...this.visitors].filter(([, v]) => v.open > 0);
-    this.#reset(day);
+    this.#reset(day, since);
     for (const [id, v] of open) {
       for (let i = 0; i < v.open; i++) this.join(id);
     }
@@ -94,9 +101,13 @@ class Audience {
     this.#store((store) => store.saveCarreata(this.day, this.carreata));
   }
 
+  /** Limpar o mapa zera o relatório: a contagem começa de novo agora. */
   mapCleared() {
-    this.carreata = { start: 0, end: 0 };
-    this.#store((store) => store.saveCarreata(this.day, this.carreata));
+    this.#rollDay();
+    const since = this.now();
+    // O pedido de apagar sai antes dos registros de quem continua aberto.
+    this.#store((store) => store.clearDay(this.day, since));
+    this.#restart(this.day, since);
   }
 
   #markPeak(at) {
@@ -148,6 +159,7 @@ class Audience {
       type: 'report',
       generatedAt: now,
       day: this.day,
+      since: this.since,
       people: people.length,
       visits: people.reduce((a, p) => a + p.visits, 0),
       onlineNow: this.online,
@@ -185,19 +197,22 @@ function redisAudienceStore(client, prefix = 'papainoel:publico') {
     visitors: `${prefix}:${day}:visitantes`,
     minutes: `${prefix}:${day}:minutos`,
     carreata: `${prefix}:${day}:carreata`,
+    since: `${prefix}:${day}:inicio`,
   });
   return {
     async load(day) {
       const k = keys(day);
-      const [visitors, minutes, carreata] = await Promise.all([
+      const [visitors, minutes, carreata, since] = await Promise.all([
         client.hGetAll(k.visitors),
         client.hGetAll(k.minutes),
         client.get(k.carreata),
+        client.get(k.since),
       ]);
       return {
         visitors: Object.entries(visitors).map(([id, json]) => [id, JSON.parse(json)]),
         minutes: Object.entries(minutes).map(([m, c]) => [Number(m), Number(c)]),
         carreata: carreata ? JSON.parse(carreata) : null,
+        since: since ? Number(since) : null,
       };
     },
     saveVisitor: (day, id, record) =>
@@ -212,6 +227,14 @@ function redisAudienceStore(client, prefix = 'papainoel:publico') {
         .hSet(keys(day).minutes, String(minute), String(count))
         .expire(keys(day).minutes, KEEP_SECONDS)
         .exec(),
+    clearDay: (day, since) => {
+      const k = keys(day);
+      return client
+        .multi()
+        .del([k.visitors, k.minutes, k.carreata])
+        .set(k.since, String(since), { EX: KEEP_SECONDS })
+        .exec();
+    },
     saveCarreata: (day, carreata) =>
       client.set(keys(day).carreata, JSON.stringify(carreata), { EX: KEEP_SECONDS }),
   };

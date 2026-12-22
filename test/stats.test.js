@@ -80,6 +80,7 @@ test('relatório volta do store depois de um reinício', async () => {
     saveVisitor: (day, id, record) => saved.set(id, record),
     saveMinute: () => {},
     saveCarreata: () => {},
+    clearDay: () => saved.clear(),
   };
   const a = new Audience({ store, now: c.now });
   a.join('ana');
@@ -91,4 +92,25 @@ test('relatório volta do store depois de um reinício', async () => {
   assert.equal(r.people, 1);
   assert.equal(r.averageMs, 4 * MIN);
   assert.equal(r.peak.count, 5);
+});
+
+test('limpar o mapa zera o relatório e segue contando quem está aberto', () => {
+  const c = clock();
+  const a = new Audience({ now: c.now });
+  a.join('foi-embora');
+  a.join('ficou');
+  c.advance(10 * MIN);
+  a.leave('foi-embora');
+  a.locationReceived();
+  a.mapCleared();
+  const since = c.now();
+  c.advance(5 * MIN);
+  const r = a.report();
+  assert.equal(r.since, since);
+  assert.equal(r.people, 1);
+  assert.equal(r.averageMs, 5 * MIN);
+  assert.equal(r.peak.count, 1);
+  assert.equal(r.carreata.start, 0);
+  a.leave('ficou');
+  assert.equal(a.report().onlineNow, 0);
 });
