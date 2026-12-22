@@ -58,7 +58,8 @@ function parse(raw) {
  *   app  <- { type: 'auth_ok' }
  *   app  <- { type: 'trail_cleared' }
  *   app  <- { type: 'report', ... }          ver Audience.report()
- *   app  <- { type: 'connection_count', count }
+ *   app  <- { type: 'connection_count', count, viewers }
+ *            count: conexões abertas; viewers: pessoas vendo, igual ao relatório
  */
 function createServer({ token, trail = new Trail(), audience = new Audience(), ...options }) {
   if (!token) throw new Error('SENDER_TOKEN não configurado');
@@ -66,7 +67,7 @@ function createServer({ token, trail = new Trail(), audience = new Audience(), .
   const tokenHash = sha256(token);
   const senders = new Set();
   let lastLocation = null; // { latitude, longitude, at }
-  let lastCount = -1;
+  let lastCount = '';
 
   const server = http.createServer((req, res) => {
     if (req.url === '/health') {
@@ -104,7 +105,11 @@ function createServer({ token, trail = new Trail(), audience = new Audience(), .
   });
 
   const countMessage = () =>
-    JSON.stringify({ type: 'connection_count', count: wss.clients.size });
+    JSON.stringify({
+      type: 'connection_count',
+      count: wss.clients.size,
+      viewers: audience.online,
+    });
 
   function authenticate(ws, data) {
     const ok =
@@ -174,9 +179,10 @@ function createServer({ token, trail = new Trail(), audience = new Audience(), .
   }, config.heartbeatMs);
 
   const countTimer = setInterval(() => {
-    if (wss.clients.size === lastCount) return;
-    lastCount = wss.clients.size;
-    for (const ws of senders) send(ws, countMessage());
+    const message = countMessage();
+    if (message === lastCount) return;
+    lastCount = message;
+    for (const ws of senders) send(ws, message);
   }, config.countIntervalMs);
 
   const sampleTimer = setInterval(() => audience.sample(), config.sampleIntervalMs);

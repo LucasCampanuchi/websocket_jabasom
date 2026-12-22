@@ -115,6 +115,17 @@ test('contagem vai só para o app', async () => {
   assert.equal(ofType(viewer, 'connection_count'), undefined);
 });
 
+test('pessoas vendo: sem o app, sem o mapa do app e sem abas repetidas', async () => {
+  const sender = await connectSender();
+  await connect(); // mapa dentro do app, sem código
+  await connectAs('navegadorA1');
+  await connectAs('navegadorA1');
+  await connectAs('navegadorB2');
+  await waitFor(() =>
+    sender.received.some((m) => m.type === 'connection_count' && m.count === 5 && m.viewers === 2)
+  );
+});
+
 test('pacote WebSocket inválido não derruba o servidor', async () => {
   const socket = net.connect(port, '127.0.0.1');
   socket.on('error', () => {});
